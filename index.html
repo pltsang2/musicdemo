@@ -1,0 +1,340 @@
+<!DOCTYPE html>
+<html lang="zh-HK">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+    
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+
+    <title>大調與小調：iPad 觸控版</title>
+    <style>
+        /* --- 鎖定畫面核心 CSS --- */
+        html, body {
+            width: 100%;
+            height: 100%;
+            overflow: hidden; /* 禁止捲動 */
+            position: fixed; /* 禁止 iOS 彈性拉動效果 (Rubber-banding) */
+            background-color: #000000;
+            color: #FFFF00;
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+            margin: 0;
+            padding: 0;
+            
+            /* 禁止選取文字與長按跳出選單 */
+            -webkit-user-select: none;
+            user-select: none;
+            -webkit-touch-callout: none;
+            
+            /* 關鍵：告訴瀏覽器這裡不需要處理任何預設手勢 (如縮放/平移) */
+            touch-action: none; 
+            
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: space-evenly; /* 平均分配垂直空間 */
+        }
+
+        /* 標題與提示 */
+        header {
+            flex: 0 0 auto;
+            text-align: center;
+            padding-top: 20px;
+        }
+
+        h1 {
+            font-size: 5vh; /* 使用 vh 單位確保在不同 iPad 上比例一致 */
+            margin: 0;
+        }
+
+        #feedback {
+            font-size: 4vh;
+            min-height: 5vh;
+            margin-top: 10px;
+            font-weight: bold;
+            color: #FFFFFF;
+        }
+
+        /* --- 觸控按鈕設計 --- */
+        .game-btn {
+            border: none;
+            border-radius: 25px;
+            font-weight: bold;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            box-shadow: 0 4px 0 #666; /* 實體按鈕的立體感 */
+            transition: transform 0.1s, box-shadow 0.1s;
+            outline: none;
+            /* 移除點擊時的藍色高亮背景 */
+            -webkit-tap-highlight-color: transparent; 
+        }
+
+        /* 按下時的視覺回饋 (Active State) */
+        .game-btn:active, .game-btn.active-touch {
+            transform: translateY(4px); /* 按鈕下沉效果 */
+            box-shadow: 0 0 0 #666;
+        }
+
+        /* 禁用狀態 */
+        .game-btn:disabled {
+            opacity: 0.4;
+            transform: none;
+            box-shadow: none;
+            filter: grayscale(80%);
+        }
+
+        /* 播放按鈕 */
+        #playBtn {
+            width: 80vw;
+            height: 15vh;
+            background-color: #FFFFFF;
+            color: #000000;
+            font-size: 4vh;
+            border: 4px solid #FFFF00;
+        }
+
+        /* 選項容器 */
+        .options-container {
+            display: flex;
+            width: 95vw;
+            height: 50vh;
+            justify-content: center;
+            align-items: center;
+            gap: 4vw;
+        }
+
+        /* 答案按鈕 */
+        .answer-btn {
+            flex: 1;
+            height: 100%;
+            font-size: 5vh;
+            color: #000000;
+        }
+
+        #btnMajor {
+            background-color: #FFD700; /* 金黃 */
+            border: 4px solid #FFFFFF;
+        }
+
+        #btnMinor {
+            background-color: #4682B4; /* 鋼藍 */
+            color: #FFFFFF;
+            border: 4px solid #FFFFFF;
+        }
+
+        .icon {
+            font-size: 15vh;
+            display: block;
+            margin-bottom: 2vh;
+            pointer-events: none; /* 確保點擊圖示也能觸發按鈕 */
+        }
+
+    </style>
+</head>
+<body>
+
+    <header>
+        <h1>🎵 音樂聽辨</h1>
+        <div id="feedback" aria-live="assertive">準備好請按播放</div>
+    </header>
+
+    <button id="playBtn" class="game-btn">
+        🔊 播放聲音
+    </button>
+
+    <div class="options-container">
+        <button id="btnMajor" class="game-btn answer-btn" disabled>
+            <span class="icon">🌞</span>
+            開心
+        </button>
+        
+        <button id="btnMinor" class="game-btn answer-btn" disabled>
+            <span class="icon">🌧️</span>
+            傷心
+        </button>
+    </div>
+
+    <script>
+        // --- 設定參數 ---
+        const DEBOUNCE_TIME = 500; // 防連點冷卻時間 (毫秒)
+        let lastTouchTime = 0;
+        let audioCtx;
+        let currentType = null; // 'major' or 'minor'
+
+        // --- 觸控事件綁定與防誤觸核心 (Touch Engine) ---
+
+        function bindTouch(elementId, callback) {
+            const el = document.getElementById(elementId);
+            
+            // 使用 touchstart 獲得最快反應
+            el.addEventListener('touchstart', function(e) {
+                // 1. 阻止預設行為 (防止捲動、縮放、以及隨後產生的 mouse 事件)
+                // 注意：這也意味著不能在這個按鈕上做長按選單操作，這正是我們要的
+                if (e.cancelable) e.preventDefault(); 
+
+                // 2. 檢查按鈕是否被禁用
+                if (el.disabled) return;
+
+                // 3. 防連點 (Debounce)
+                const now = Date.now();
+                if (now - lastTouchTime < DEBOUNCE_TIME) {
+                    console.log("忽略過快點擊");
+                    return;
+                }
+                lastTouchTime = now;
+
+                // 4. 視覺回饋 (模擬 :active)
+                el.classList.add('active-touch');
+                setTimeout(() => el.classList.remove('active-touch'), 150);
+
+                // 5. 執行功能
+                callback();
+
+            }, { passive: false }); // passive: false 允許我們使用 preventDefault()
+        }
+
+        // --- 初始化按鈕功能 ---
+        
+        // 頁面載入後綁定事件
+        document.addEventListener('DOMContentLoaded', () => {
+            bindTouch('playBtn', playQuestion);
+            bindTouch('btnMajor', () => checkAnswer('major'));
+            bindTouch('btnMinor', () => checkAnswer('minor'));
+        });
+
+        // --- 音訊引擎 (與前版相同，保持輕量) ---
+
+        function initAudio() {
+            if (!audioCtx) {
+                audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+            }
+            if (audioCtx.state === 'suspended') {
+                audioCtx.resume();
+            }
+        }
+
+        function playNote(freq, type, startTime, duration, vol) {
+            const osc = audioCtx.createOscillator();
+            const gain = audioCtx.createGain();
+            osc.type = type;
+            osc.frequency.value = freq;
+            gain.gain.setValueAtTime(0, startTime);
+            gain.gain.linearRampToValueAtTime(vol, startTime + 0.05); // Attack
+            gain.gain.exponentialRampToValueAtTime(0.01, startTime + duration); // Decay
+            osc.connect(gain);
+            gain.connect(audioCtx.destination);
+            osc.start(startTime);
+            osc.stop(startTime + duration);
+        }
+
+        function playSuccessSound() {
+            initAudio();
+            const now = audioCtx.currentTime;
+            playNote(523.25, 'sine', now, 0.2, 0.5); // Do
+            playNote(659.25, 'sine', now + 0.15, 0.4, 0.5); // Mi
+        }
+
+        function playErrorSound() {
+            initAudio();
+            const now = audioCtx.currentTime;
+            playNote(150, 'sawtooth', now, 0.3, 0.3);
+        }
+
+        function speak(text) {
+            window.speechSynthesis.cancel();
+            const utterance = new SpeechSynthesisUtterance(text);
+            utterance.lang = 'zh-HK';
+            utterance.rate = 1;
+            window.speechSynthesis.speak(utterance);
+        }
+
+        // --- 遊戲邏輯 ---
+
+        function playChord(isMajor) {
+            initAudio();
+            const now = audioCtx.currentTime;
+            const root = 261.63 * Math.pow(2, (Math.floor(Math.random() * 4) - 1) / 12); 
+            const thirdInterval = isMajor ? 4 : 3;
+            const fifthInterval = 7;
+            const note1 = root;
+            const note2 = root * Math.pow(2, thirdInterval / 12);
+            const note3 = root * Math.pow(2, fifthInterval / 12);
+
+            // 分解和弦
+            playNote(note1, 'triangle', now, 1.5, 0.4);
+            playNote(note2, 'triangle', now + 0.3, 1.5, 0.4);
+            playNote(note3, 'triangle', now + 0.6, 1.5, 0.4);
+            // 柱式和弦
+            playNote(note1, 'sine', now + 1.2, 2.0, 0.5);
+            playNote(note2, 'sine', now + 1.2, 2.0, 0.5);
+            playNote(note3, 'sine', now + 1.2, 2.0, 0.5);
+        }
+
+        function playQuestion() {
+            const playBtn = document.getElementById('playBtn');
+            const btnMajor = document.getElementById('btnMajor');
+            const btnMinor = document.getElementById('btnMinor');
+            const feedback = document.getElementById('feedback');
+
+            // 鎖定狀態
+            playBtn.disabled = true;
+            btnMajor.disabled = true;
+            btnMinor.disabled = true;
+
+            currentType = Math.random() > 0.5 ? 'major' : 'minor';
+            
+            feedback.innerText = "聽聽看...";
+            feedback.style.color = "#FFFFFF";
+            
+            playChord(currentType === 'major');
+
+            // 播放 2.5 秒後才允許作答 (強迫聆聽)
+            setTimeout(() => {
+                btnMajor.disabled = false;
+                btnMinor.disabled = false;
+                feedback.innerText = "是開心還是傷心？";
+            }, 2500);
+        }
+
+        function checkAnswer(selection) {
+            const feedbackEl = document.getElementById('feedback');
+            const btnMajor = document.getElementById('btnMajor');
+            const btnMinor = document.getElementById('btnMinor');
+            const playBtn = document.getElementById('playBtn');
+
+            // 鎖定選項
+            btnMajor.disabled = true;
+            btnMinor.disabled = true;
+
+            if (selection === currentType) {
+                const msg = selection === 'major' ? "⭕ 答對了！是開心！" : "⭕ 答對了！是傷心！";
+                feedbackEl.innerText = msg;
+                feedbackEl.style.color = "#00FF00";
+                speak(msg.replace("⭕", ""));
+                playSuccessSound();
+                
+                // 1.5秒後重啟播放鍵
+                setTimeout(() => {
+                    playBtn.disabled = false;
+                    feedbackEl.innerText = "按「播放」下一題";
+                }, 1500);
+            } else {
+                const msg = "❌ 再聽一次喔！";
+                feedbackEl.innerText = msg;
+                feedbackEl.style.color = "#FF4500";
+                speak("再試一次");
+                playErrorSound();
+
+                // 答錯給予重試機會
+                setTimeout(() => {
+                    btnMajor.disabled = false;
+                    btnMinor.disabled = false;
+                    feedbackEl.innerText = "是開心還是傷心？";
+                }, 1500);
+            }
+        }
+    </script>
+</body>
+</html>
